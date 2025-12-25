@@ -1,17 +1,35 @@
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 from app.models import User, TargetCompany, UserCompany, GuidanceRule, CaseStudy
-import os
 import json
 import re
 from pathlib import Path
 from dotenv import load_dotenv
+import os
 
-# Load environment variables
+# CRITICAL: Remove proxy environment variables BEFORE any imports
+# This prevents httpx (used by OpenAI) from reading proxy settings
+proxy_vars_to_remove = [
+    'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 
+    'OPENAI_PROXY', 'ALL_PROXY', 'all_proxy',
+    'NO_PROXY', 'no_proxy', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE'
+]
+
+# Remove and set to empty string before any imports
+for var in proxy_vars_to_remove:
+    if var in os.environ:
+        del os.environ[var]
+    os.environ[var] = ''  # Set to empty string to prevent httpx from reading them
+
+# Load environment variables (after removing proxy vars)
 env_path = Path(__file__).parent.parent.parent / '.env'
-load_dotenv(dotenv_path=env_path)
+load_dotenv(dotenv_path=env_path, override=True)
 
-# Initialize AI clients (lazy initialization)
+# Remove proxy vars again after loading .env and set to empty
+for var in proxy_vars_to_remove:
+    if var in os.environ and os.environ[var]:
+        os.environ[var] = ''
+
 openai_client = None
 gemini_client = None
 openai_api_key = os.getenv("OPENAI_API_KEY")
@@ -77,42 +95,45 @@ def get_ai_client():
     elif openai_api_key:
         if openai_client is None:
             try:
-                from openai import OpenAI
                 import inspect
                 
-                # Get the OpenAI client signature to check what parameters it accepts
-                sig = inspect.signature(OpenAI.__init__)
-                params = {}
+                # Proxy vars are already removed at module load time
+                # Just ensure they're still removed (in case something restored them)
+                proxy_vars = [
+                    'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 
+                    'OPENAI_PROXY', 'ALL_PROXY', 'all_proxy',
+                    'NO_PROXY', 'no_proxy', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE'
+                ]
                 
-                # Only include parameters that exist in the OpenAI client signature
-                if 'api_key' in sig.parameters:
-                    params['api_key'] = openai_api_key
+                # Ensure proxy vars are removed (they should already be removed at module level)
+                for var in proxy_vars:
+                    if var in os.environ:
+                        del os.environ[var]
                 
-                # Try to initialize with only the api_key parameter
-                # This avoids issues with unsupported parameters like 'proxies'
                 try:
-                    openai_client = OpenAI(**params)
+                    # Force proxy vars to be empty before importing OpenAI
+                    for var in proxy_vars:
+                        os.environ[var] = ''
+                    
+                    # Import OpenAI (proxy vars already removed at module level)
+                    from openai import OpenAI
+                    
+                    # Initialize with just api_key
+                    # After upgrading to openai>=1.55.3, this should work without proxy issues
+                    openai_client = OpenAI(api_key=openai_api_key)
+                    
                 except TypeError as e:
-                    # If there's still a TypeError, try with just the api_key as a positional argument
-                    # or check if there are environment variables causing issues
+                    # If there's still a TypeError, try with just the api_key
                     error_str = str(e)
-                    if 'proxies' in error_str.lower():
-                        # If proxies is the issue, try initializing without any kwargs
-                        # and let it read from environment variables
+                    if 'proxies' in error_str.lower() or 'proxy' in error_str.lower():
+                        # Try one more time with minimal initialization
                         try:
-                            # Temporarily remove any proxy-related env vars if they exist
-                            import os
-                            old_proxy_vars = {}
-                            proxy_vars = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'OPENAI_PROXY']
+                            # Ensure proxy vars are still removed
                             for var in proxy_vars:
                                 if var in os.environ:
-                                    old_proxy_vars[var] = os.environ.pop(var)
+                                    del os.environ[var]
                             
                             openai_client = OpenAI(api_key=openai_api_key)
-                            
-                            # Restore proxy vars if they were set
-                            for var, value in old_proxy_vars.items():
-                                os.environ[var] = value
                         except Exception as e2:
                             error_msg = f"Failed to initialize OpenAI client: {str(e2)}"
                             print(f"ERROR: {error_msg}")

@@ -11,8 +11,17 @@ load_dotenv(dotenv_path=env_path)
 SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./icp_scoring.db")
 
 if SQLALCHEMY_DATABASE_URL.startswith("postgresql"):
-    
-    engine = create_engine(SQLALCHEMY_DATABASE_URL)
+    # Configure engine with connection pooling for PostgreSQL
+    # pool_size: number of connections to maintain
+    # max_overflow: additional connections that can be created
+    # pool_pre_ping: verify connections before using them
+    engine = create_engine(
+        SQLALCHEMY_DATABASE_URL,
+        pool_size=5,
+        max_overflow=10,
+        pool_pre_ping=True,  # Verify connections before using (important for Neon)
+        echo=False  # Set to True for SQL query logging
+    )
     
     @event.listens_for(engine, "connect", insert=True)
     def set_search_path(dbapi_conn, connection_record):

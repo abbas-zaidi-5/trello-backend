@@ -32,6 +32,10 @@ cp .env.example .env
 - `SECRET_KEY`: A random secret key for JWT token signing
 - `DATABASE_URL`: Database connection string (default: SQLite)
 - `OPENAI_API_KEY`: Your OpenAI API key (optional, will use mock scoring if not provided)
+- `AWS_ACCESS_KEY_ID`: AWS access key for S3 storage
+- `AWS_SECRET_ACCESS_KEY`: AWS secret access key for S3 storage
+- `AWS_S3_BUCKET_NAME`: S3 bucket name for storing case studies (default: icp-scoring-case-studies)
+- `AWS_REGION`: AWS region (default: us-east-1)
 
 6. Run the server:
 ```bash
