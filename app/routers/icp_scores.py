@@ -67,6 +67,7 @@ def create_icp_score(
     if existing_score:
         existing_score.score = score_result["score"]
         existing_score.confidence = score_result["confidence"]
+        existing_score.confidence_breakdown = score_result.get("confidence_breakdown")
         existing_score.positive_factors = score_result["positive_factors"]
         existing_score.negative_factors = score_result["negative_factors"]
         existing_score.reasoning = score_result["reasoning"]
@@ -80,6 +81,7 @@ def create_icp_score(
             target_company_id=target_company.id,
             score=score_result["score"],
             confidence=score_result["confidence"],
+            confidence_breakdown=score_result.get("confidence_breakdown"),
             positive_factors=score_result["positive_factors"],
             negative_factors=score_result["negative_factors"],
             reasoning=score_result["reasoning"],
@@ -177,6 +179,8 @@ def regenerate_icp_score(
     ).all()
     
     # Generate new score (pass is_regenerate=True to ensure fresh research)
+    # Pass target company context if provided
+    target_company_context = regenerate_request.target_company_context if regenerate_request else None
     scorer = ICPScorer(db)
     score_result = scorer.score_company(
         current_user,
@@ -184,16 +188,22 @@ def regenerate_icp_score(
         user_company,
         guidance_rules,
         case_studies,
-        is_regenerate=True
+        is_regenerate=True,
+        target_company_context=target_company_context
     )
     
     # Update existing score
     existing_score.score = score_result["score"]
     existing_score.confidence = score_result["confidence"]
+    existing_score.confidence_breakdown = score_result.get("confidence_breakdown")
     existing_score.positive_factors = score_result["positive_factors"]
     existing_score.negative_factors = score_result["negative_factors"]
     existing_score.reasoning = score_result["reasoning"]
     existing_score.ai_error = score_result.get("ai_error")
+    
+    # Save target company context if provided
+    if regenerate_request and regenerate_request.target_company_context is not None:
+        existing_score.target_company_context = regenerate_request.target_company_context
     
     db.commit()
     db.refresh(existing_score)
@@ -272,6 +282,7 @@ def bulk_score_companies(
             target_company_id=target_company.id,
             score=score_result["score"],
             confidence=score_result["confidence"],
+            confidence_breakdown=score_result.get("confidence_breakdown"),
             positive_factors=score_result["positive_factors"],
             negative_factors=score_result["negative_factors"],
             reasoning=score_result["reasoning"],
@@ -324,25 +335,30 @@ def guest_score_company(
     case_studies = []
     
     # Generate score (without saving to DB)
+    # Pass target_company_context if provided
     scorer = ICPScorer(db)
     score_result = scorer.score_company(
         temp_user,
         target_company,
         user_company,
         guidance_rules,
-        case_studies
+        case_studies,
+        is_regenerate=False,
+        target_company_context=score_request.target_company_context
     )
     
     # Return score result without saving to database
     return GuestScoreResponse(
         score=score_result["score"],
         confidence=score_result["confidence"],
+        confidence_breakdown=score_result.get("confidence_breakdown"),
         positive_factors=score_result["positive_factors"],
         negative_factors=score_result["negative_factors"],
         reasoning=score_result["reasoning"],
         ai_error=score_result.get("ai_error"),
         target_company_name=score_request.target_company_name,
-        target_company_website=score_request.target_company_website
+        target_company_website=score_request.target_company_website,
+        target_company_context=score_request.target_company_context
     )
 
 @router.post("/guest/bulk", response_model=GuestBulkScoreResponse)
@@ -401,6 +417,7 @@ def guest_bulk_score_companies(
         results.append(GuestScoreResponse(
             score=score_result["score"],
             confidence=score_result["confidence"],
+            confidence_breakdown=score_result.get("confidence_breakdown"),
             positive_factors=score_result["positive_factors"],
             negative_factors=score_result["negative_factors"],
             reasoning=score_result["reasoning"],
@@ -450,6 +467,7 @@ def guest_regenerate_score(
     case_studies = []
     
     # Generate score with is_regenerate=True (without saving to DB)
+    # Pass target_company_context if provided
     scorer = ICPScorer(db)
     score_result = scorer.score_company(
         temp_user,
@@ -457,18 +475,21 @@ def guest_regenerate_score(
         user_company,
         guidance_rules,
         case_studies,
-        is_regenerate=True
+        is_regenerate=True,
+        target_company_context=score_request.target_company_context
     )
     
     # Return score result without saving to database
     return GuestScoreResponse(
         score=score_result["score"],
         confidence=score_result["confidence"],
+        confidence_breakdown=score_result.get("confidence_breakdown"),
         positive_factors=score_result["positive_factors"],
         negative_factors=score_result["negative_factors"],
         reasoning=score_result["reasoning"],
         ai_error=score_result.get("ai_error"),
         target_company_name=score_request.target_company_name,
-        target_company_website=score_request.target_company_website
+        target_company_website=score_request.target_company_website,
+        target_company_context=score_request.target_company_context
     )
 
