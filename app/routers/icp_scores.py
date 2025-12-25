@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 from app.database import get_db
 from app.models import User, TargetCompany, ICPScore, UserCompany, GuidanceRule, CaseStudy
-from app.schemas import ICPScoreResponse, ICPScoreCreate, BulkScoreRequest, BulkScoreResponse
+from app.schemas import (
+    ICPScoreResponse, ICPScoreCreate, BulkScoreRequest, BulkScoreResponse,
+    GuestScoreRequest, GuestScoreResponse, GuestBulkScoreRequest, GuestBulkScoreResponse,
+    RegenerateScoreRequest
+)
 from app.auth import get_current_active_user
 from app.services.icp_scorer import ICPScorer
 
@@ -115,10 +119,14 @@ def get_icp_score(
 @router.put("/{score_id}/regenerate", response_model=ICPScoreResponse)
 def regenerate_icp_score(
     score_id: int,
+    regenerate_request: Optional[RegenerateScoreRequest] = Body(default=None),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
-    """Regenerate ICP score for an existing score record"""
+    """
+    Regenerate ICP score for an existing score record.
+    Optionally accepts product_service to update user company context before regenerating.
+    """
     # Get existing score
     existing_score = db.query(ICPScore).filter(
         ICPScore.id == score_id,
@@ -136,10 +144,27 @@ def regenerate_icp_score(
     if not target_company:
         raise HTTPException(status_code=404, detail="Target company not found")
     
-    # Get user company
+    # Get or create user company
     user_company = db.query(UserCompany).filter(
         UserCompany.user_id == current_user.id
     ).first()
+    
+    # Update user company with new product/service context if provided
+    if regenerate_request and regenerate_request.product_service is not None:
+        if user_company:
+            # Update existing user company (preserve existing company_name and company_website)
+            user_company.product_service = regenerate_request.product_service
+        else:
+            # Create new user company if it doesn't exist
+            user_company = UserCompany(
+                user_id=current_user.id,
+                company_name="",
+                company_website=None,
+                product_service=regenerate_request.product_service
+            )
+            db.add(user_company)
+        db.commit()
+        db.refresh(user_company)
     
     # Get guidance rules
     guidance_rules = db.query(GuidanceRule).filter(
@@ -258,4 +283,192 @@ def bulk_score_companies(
         results.append(new_score)
     
     return {"results": results}
+
+@router.post("/guest", response_model=GuestScoreResponse)
+def guest_score_company(
+    score_request: GuestScoreRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Generate ICP score for unauthenticated users (guest scoring).
+    Does not save any data to the database.
+    """
+    # Create a temporary TargetCompany object (not saved to DB)
+    from app.models.target_company import TargetCompany
+    target_company = TargetCompany(
+        company_name=score_request.target_company_name,
+        company_website=score_request.target_company_website
+    )
+    
+    # Create a temporary UserCompany object if user company info is provided (not saved to DB)
+    user_company = None
+    if score_request.user_company_name or score_request.product_service:
+        from app.models.user_company import UserCompany
+        user_company = UserCompany(
+            company_name=score_request.user_company_name or '',
+            company_website=score_request.user_company_website,
+            product_service=score_request.product_service
+        )
+    
+    # Create a temporary User object (not saved to DB)
+    # This is needed for the scorer but won't be persisted
+    temp_user = User(
+        id=0,  # Temporary ID
+        email="guest@temp.com",
+        hashed_password="",
+        full_name="Guest User"
+    )
+    
+    # No guidance rules or case studies for guest users
+    guidance_rules = []
+    case_studies = []
+    
+    # Generate score (without saving to DB)
+    scorer = ICPScorer(db)
+    score_result = scorer.score_company(
+        temp_user,
+        target_company,
+        user_company,
+        guidance_rules,
+        case_studies
+    )
+    
+    # Return score result without saving to database
+    return GuestScoreResponse(
+        score=score_result["score"],
+        confidence=score_result["confidence"],
+        positive_factors=score_result["positive_factors"],
+        negative_factors=score_result["negative_factors"],
+        reasoning=score_result["reasoning"],
+        ai_error=score_result.get("ai_error"),
+        target_company_name=score_request.target_company_name,
+        target_company_website=score_request.target_company_website
+    )
+
+@router.post("/guest/bulk", response_model=GuestBulkScoreResponse)
+def guest_bulk_score_companies(
+    bulk_request: GuestBulkScoreRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Generate ICP scores for multiple companies for unauthenticated users (guest bulk scoring).
+    Does not save any data to the database.
+    """
+    results = []
+    
+    # Create a temporary User object (not saved to DB)
+    temp_user = User(
+        id=0,  # Temporary ID
+        email="guest@temp.com",
+        hashed_password="",
+        full_name="Guest User"
+    )
+    
+    # Create a temporary UserCompany object if user company info is provided (not saved to DB)
+    user_company = None
+    if bulk_request.user_company_name or bulk_request.product_service:
+        from app.models.user_company import UserCompany
+        user_company = UserCompany(
+            company_name=bulk_request.user_company_name or '',
+            company_website=bulk_request.user_company_website,
+            product_service=bulk_request.product_service
+        )
+    
+    # No guidance rules or case studies for guest users
+    guidance_rules = []
+    case_studies = []
+    
+    scorer = ICPScorer(db)
+    
+    for company_data in bulk_request.companies:
+        # Create a temporary TargetCompany object (not saved to DB)
+        from app.models.target_company import TargetCompany
+        target_company = TargetCompany(
+            company_name=company_data.company_name,
+            company_website=company_data.company_website
+        )
+        
+        # Generate score (without saving to DB)
+        score_result = scorer.score_company(
+            temp_user,
+            target_company,
+            user_company,
+            guidance_rules,
+            case_studies
+        )
+        
+        # Return score result without saving to database
+        results.append(GuestScoreResponse(
+            score=score_result["score"],
+            confidence=score_result["confidence"],
+            positive_factors=score_result["positive_factors"],
+            negative_factors=score_result["negative_factors"],
+            reasoning=score_result["reasoning"],
+            ai_error=score_result.get("ai_error"),
+            target_company_name=company_data.company_name,
+            target_company_website=company_data.company_website
+        ))
+    
+    return {"results": results}
+
+@router.post("/guest/regenerate", response_model=GuestScoreResponse)
+def guest_regenerate_score(
+    score_request: GuestScoreRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Regenerate ICP score for unauthenticated users (guest regeneration).
+    Does not save any data to the database.
+    """
+    # Create a temporary TargetCompany object (not saved to DB)
+    from app.models.target_company import TargetCompany
+    target_company = TargetCompany(
+        company_name=score_request.target_company_name,
+        company_website=score_request.target_company_website
+    )
+    
+    # Create a temporary UserCompany object if user company info is provided (not saved to DB)
+    user_company = None
+    if score_request.user_company_name or score_request.product_service:
+        from app.models.user_company import UserCompany
+        user_company = UserCompany(
+            company_name=score_request.user_company_name or '',
+            company_website=score_request.user_company_website,
+            product_service=score_request.product_service
+        )
+    
+    # Create a temporary User object (not saved to DB)
+    temp_user = User(
+        id=0,  # Temporary ID
+        email="guest@temp.com",
+        hashed_password="",
+        full_name="Guest User"
+    )
+    
+    # No guidance rules or case studies for guest users
+    guidance_rules = []
+    case_studies = []
+    
+    # Generate score with is_regenerate=True (without saving to DB)
+    scorer = ICPScorer(db)
+    score_result = scorer.score_company(
+        temp_user,
+        target_company,
+        user_company,
+        guidance_rules,
+        case_studies,
+        is_regenerate=True
+    )
+    
+    # Return score result without saving to database
+    return GuestScoreResponse(
+        score=score_result["score"],
+        confidence=score_result["confidence"],
+        positive_factors=score_result["positive_factors"],
+        negative_factors=score_result["negative_factors"],
+        reasoning=score_result["reasoning"],
+        ai_error=score_result.get("ai_error"),
+        target_company_name=score_request.target_company_name,
+        target_company_website=score_request.target_company_website
+    )
 

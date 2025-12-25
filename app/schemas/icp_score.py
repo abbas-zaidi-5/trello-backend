@@ -15,6 +15,20 @@ class ICPScoreCreate(BaseModel):
     target_company_name: str
     target_company_website: Optional[str] = None
 
+class RegenerateScoreRequest(BaseModel):
+    product_service: Optional[str] = None
+
+class GuestScoreRequest(BaseModel):
+    target_company_name: str
+    target_company_website: Optional[str] = None
+    user_company_name: Optional[str] = None
+    user_company_website: Optional[str] = None
+    product_service: Optional[str] = None
+
+class GuestScoreResponse(ICPScoreBase):
+    target_company_name: str
+    target_company_website: Optional[str] = None
+
 class ICPScoreResponse(ICPScoreBase):
     id: int
     user_id: int
