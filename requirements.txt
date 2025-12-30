@@ -16,4 +16,7 @@ pandas==2.2.3
 aiofiles==24.1.0
 psycopg2-binary==2.9.9
 boto3==1.35.0
+beautifulsoup4==4.12.3
+requests==2.31.0
+lxml==5.1.0
 

@@ -1,14 +1,13 @@
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 from app.models import User, TargetCompany, UserCompany, GuidanceRule, CaseStudy
+from app.services.web_scraper import WebScraper
 import json
 import re
 from pathlib import Path
 from dotenv import load_dotenv
 import os
 
-# CRITICAL: Remove proxy environment variables BEFORE any imports
-# This prevents httpx (used by OpenAI) from reading proxy settings
 proxy_vars_to_remove = [
     'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 
     'OPENAI_PROXY', 'ALL_PROXY', 'all_proxy',
@@ -19,9 +18,8 @@ proxy_vars_to_remove = [
 for var in proxy_vars_to_remove:
     if var in os.environ:
         del os.environ[var]
-    os.environ[var] = ''  # Set to empty string to prevent httpx from reading them
+    os.environ[var] = ''  
 
-# Load environment variables (after removing proxy vars)
 env_path = Path(__file__).parent.parent.parent / '.env'
 load_dotenv(dotenv_path=env_path, override=True)
 
@@ -153,6 +151,7 @@ def get_ai_client():
 class ICPScorer:
     def __init__(self, db: Session):
         self.db = db
+        self.web_scraper = WebScraper()
     
     def score_company(
         self,
@@ -376,27 +375,49 @@ class ICPScorer:
         if not text_data or len(text_data.strip()) < 10:
             return {}
         
-        extraction_prompt = f"""Extract structured company information from the following text. Return ONLY valid JSON matching this schema:
+        extraction_prompt = f"""Extract structured company information from the following text. Return ONLY valid JSON matching this normalized Company Intelligence schema:
 
 {{
   "firmographics": {{
     "company_name": "string or null",
+    "website": "string or null",
     "employee_count": number or null,
     "number_of_offices": number or null,
     "geographic_presence": ["string"] or null,
     "revenue": "string or null",
-    "founded_year": number or null
+    "founded_year": number or null,
+    "headquarters": "string or null"
   }},
   "industry": ["string"] or null,
   "business_model": "string or null",
   "operations": {{
-    "products": ["string"] or null,
-    "services": ["string"] or null,
-    "target_market": "string or null"
+    "products_services": ["string"] or null,
+    "target_market": "string or null",
+    "customer_segments": ["string"] or null,
+    "revenue_model": "string or null"
   }},
-  "growth_signals": ["string"] or null,
-  "tech_signals": ["string"] or null
+  "growth_signals": [
+    {{
+      "type": "string (e.g., hiring, funding, expansion, partnership)",
+      "data": "string description",
+      "signal": "string (low, medium, high)"
+    }}
+  ] or null,
+  "tech_signals": [
+    {{
+      "type": "string (e.g., tech_stack, api_usage, cloud_adoption)",
+      "data": "string description",
+      "signal": "string (low, medium, high)"
+    }}
+  ] or null
 }}
+
+IMPORTANT:
+- Extract all available information from the text
+- For growth_signals and tech_signals, create structured objects with type, data, and signal strength
+- If information is missing, use null (not empty strings or empty arrays)
+- Industry should be an array of industry names/categories
+- Be specific and evidence-based
 
 Text to extract from:
 {text_data}
@@ -559,6 +580,76 @@ Return ONLY the JSON object, no other text."""
             })
             text_parts.append(f"User-provided context: {target_company_context}")
         
+        # Deep web scraping: Get comprehensive company information from the web
+        # This is for prospect companies - perform deep scraping
+        if is_regenerate or not target_company.additional_data or not target_company.additional_data.get("scraped_data"):
+            print(f"Deep scraping company information for: {target_company.company_name}")
+            try:
+                scraped_intelligence = self.web_scraper.scrape_company_info(
+                    company_name=target_company.company_name,
+                    website_url=target_company.company_website,
+                    deep_scrape=True  # Deep scraping for prospects
+                )
+                
+                # Merge scraped intelligence into main intelligence
+                if scraped_intelligence:
+                    # Merge firmographics
+                    if scraped_intelligence.get("firmographics"):
+                        for key, value in scraped_intelligence["firmographics"].items():
+                            if value is not None:
+                                if key not in intelligence["firmographics"] or intelligence["firmographics"][key] is None:
+                                    intelligence["firmographics"][key] = value
+                                elif isinstance(value, list) and isinstance(intelligence["firmographics"][key], list):
+                                    # Merge lists
+                                    combined = list(set(intelligence["firmographics"][key] + value))
+                                    intelligence["firmographics"][key] = combined
+                    
+                    # Merge industry
+                    if scraped_intelligence.get("industry") and not intelligence["industry"]:
+                        intelligence["industry"] = scraped_intelligence["industry"]
+                    
+                    # Merge business_model
+                    if scraped_intelligence.get("business_model") and not intelligence["business_model"]:
+                        intelligence["business_model"] = scraped_intelligence["business_model"]
+                    
+                    # Merge operations
+                    if scraped_intelligence.get("operations"):
+                        for key, value in scraped_intelligence["operations"].items():
+                            if value is not None:
+                                intelligence["operations"][key] = value
+                    
+                    # Merge growth_signals
+                    if scraped_intelligence.get("growth_signals"):
+                        intelligence["growth_signals"].extend(scraped_intelligence["growth_signals"])
+                    
+                    # Merge tech_signals
+                    if scraped_intelligence.get("tech_signals"):
+                        intelligence["tech_signals"].extend(scraped_intelligence["tech_signals"])
+                    
+                    # Merge evidence (with source URLs)
+                    if scraped_intelligence.get("evidence"):
+                        intelligence["evidence"].extend(scraped_intelligence["evidence"])
+                    
+                    # Merge unknowns
+                    if scraped_intelligence.get("unknowns"):
+                        for unknown in scraped_intelligence["unknowns"]:
+                            if unknown not in intelligence["unknowns"]:
+                                intelligence["unknowns"].append(unknown)
+                    
+                    # Build text content from evidence for AI extraction
+                    evidence_text = []
+                    for evidence in scraped_intelligence.get("evidence", []):
+                        if evidence.get("data"):
+                            evidence_text.append(f"Source: {evidence.get('source', 'unknown')}\n{evidence.get('data', '')}")
+                    
+                    if evidence_text:
+                        text_parts.append(f"\n--- Deep Scraped Information (Multiple Pages) ---\n" + "\n\n".join(evidence_text))
+                    
+                    print(f"Successfully deep scraped {len(scraped_intelligence.get('evidence', []))} pages with evidence")
+            except Exception as e:
+                print(f"Deep web scraping error (non-fatal): {str(e)}")
+                # Continue without scraped data - this is not a fatal error
+        
         # Use AI to extract additional structured data from all text
         combined_text = "\n".join(text_parts)
         if combined_text and len(combined_text.strip()) > 20:
@@ -658,12 +749,6 @@ Return ONLY the JSON object, no other text."""
                 case_study_text
             )
             
-            # Print the Pass 1 prompt before sending to AI (as requested)
-            print("\n" + "="*80)
-            print("FINAL PROMPT (Pass 1 - ICP Rubric Builder):")
-            print("="*80)
-            print(pass1_prompt)
-            print("="*80 + "\n")
             
             # Call AI to generate rubric
             client_info = get_ai_client()
@@ -778,6 +863,47 @@ You must:
                 })
             if user_company.product_service:
                 intelligence["operations"]["product_service"] = user_company.product_service
+            
+            if user_company.company_name or user_company.company_website:
+                print(f"Light scraping user company information for: {user_company.company_name}")
+                try:
+                    scraped_intelligence = self.web_scraper.scrape_company_info(
+                        company_name=user_company.company_name,
+                        website_url=user_company.company_website,
+                        deep_scrape=False  # Light scraping for seller
+                    )
+                    
+                    # Merge scraped intelligence
+                    if scraped_intelligence:
+                        # Merge firmographics
+                        if scraped_intelligence.get("firmographics"):
+                            for key, value in scraped_intelligence["firmographics"].items():
+                                if value is not None:
+                                    if key not in intelligence["firmographics"] or intelligence["firmographics"][key] is None:
+                                        intelligence["firmographics"][key] = value
+                        
+                        # Merge industry
+                        if scraped_intelligence.get("industry") and not intelligence["industry"]:
+                            intelligence["industry"] = scraped_intelligence["industry"]
+                        
+                        # Merge business_model
+                        if scraped_intelligence.get("business_model") and not intelligence["business_model"]:
+                            intelligence["business_model"] = scraped_intelligence["business_model"]
+                        
+                        # Merge operations
+                        if scraped_intelligence.get("operations"):
+                            for key, value in scraped_intelligence["operations"].items():
+                                if value is not None:
+                                    intelligence["operations"][key] = value
+                        
+                        # Merge evidence (with source URLs)
+                        if scraped_intelligence.get("evidence"):
+                            intelligence["evidence"].extend(scraped_intelligence["evidence"])
+                        
+                        print(f"Successfully light scraped user company with {len(scraped_intelligence.get('evidence', []))} evidence sources")
+                except Exception as e:
+                    print(f"Light web scraping error for user company (non-fatal): {str(e)}")
+                    # Continue without scraped data - this is not a fatal error
         
         return intelligence
     
@@ -969,14 +1095,6 @@ IMPORTANT: Return ONLY valid JSON. Do not include any explanatory text outside t
             is_regenerate,
             target_company_context
         )
-        
-        # Print the final prompt before sending to AI (as requested)
-        print("\n" + "="*80)
-        print("FINAL PROMPT (Pass 2 - ICP Scorer):")
-        print("="*80)
-        print(prompt)
-        print("="*80 + "\n")
-        
         try:
             client_info = get_ai_client()
             if not client_info:
@@ -1458,14 +1576,7 @@ You must:
         
         # Ensure confidence is between 0 and 1
         final_confidence = max(0.0, min(1.0, confidence))
-        
-        # Debug print to show confidence breakdown
-        print(f"\nCONFIDENCE CALCULATION BREAKDOWN:")
-        print(f"  Target Company Data: {company_data_score:.2f} * 0.4 = {company_data_score * 0.4:.2f}")
-        if user_company:
-            print(f"  User Company Profile: {user_profile_score:.2f} * 0.2 = {user_profile_score * 0.2:.2f}")
-        else:
-            print(f"  User Company Profile: 0.0 * 0.2 = 0.00")
+    
         if guidance_rules and len(guidance_rules) > 0:
             rules_score = min(1.0, len(guidance_rules) / 5.0)
             detailed_rules = sum(1 for r in guidance_rules if r.description)
