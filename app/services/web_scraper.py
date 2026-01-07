@@ -26,7 +26,7 @@ class WebScraper:
         'contact': ['/contact', '/contact-us', '/get-in-touch']
     }
     
-    def __init__(self, timeout: int = 10, max_retries: int = 2):
+    def __init__(self, timeout: int = 3, max_retries: int = 1):
         """
         Initialize the web scraper.
         
@@ -507,12 +507,12 @@ class WebScraper:
                     return None
                 else:
                     if attempt < self.max_retries:
-                        time.sleep(1)
+                        time.sleep(0.5)
                         continue
                     return None
             except (requests.exceptions.Timeout, requests.exceptions.RequestException) as e:
                 if attempt < self.max_retries:
-                    time.sleep(1)
+                    time.sleep(0.5)
                     continue
                 return None
         return None
