@@ -210,14 +210,14 @@ class ICPScorer:
         # Normalize prospect company data into structured JSON
         prospect_intelligence = self._normalize_company_intelligence(target_company, is_regenerate, target_company_context)
         
-        # Generate score using AI three times and select the best match
+        # Generate score using AI once
         score_results = self._generate_multiple_scores_with_rubric(
             icp_rubric,
             prospect_intelligence,
             user_company,
             target_company,
             is_regenerate,
-            num_attempts=3,
+            num_attempts=1,
             target_company_context=target_company_context
         )
         
@@ -264,7 +264,7 @@ class ICPScorer:
         if target_company_context:
             company_data += f"\n\nUSER-PROVIDED TARGET COMPANY CONTEXT:\n{target_company_context}\n\nThis context was provided by the user and should be given significant weight in your evaluation."
         
-        # Generate score using AI three times and select the best match
+        # Generate score using AI once
         score_results = self._generate_multiple_scores_with_ai(
             context, 
             company_data,
@@ -274,7 +274,7 @@ class ICPScorer:
             case_studies,
             is_regenerate,
             has_product_service,
-            num_attempts=3
+            num_attempts=1
         )
         
         # Select the score: use mode (most frequent) if available, otherwise use lowest score
@@ -1041,7 +1041,7 @@ IMPORTANT: Return ONLY valid JSON. Do not include any explanatory text outside t
         user_company: Optional[UserCompany],
         target_company: TargetCompany,
         is_regenerate: bool = False,
-        num_attempts: int = 3,
+        num_attempts: int = 1,
         target_company_context: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Generate multiple ICP scores using rubric and return all successful attempts."""
@@ -1647,7 +1647,7 @@ You must:
         case_studies: Optional[List[CaseStudy]],
         is_regenerate: bool = False,
         has_product_service: bool = False,
-        num_attempts: int = 3
+        num_attempts: int = 1
     ) -> List[Dict[str, Any]]:
         """Generate multiple ICP scores and return all successful attempts."""
         results = []
